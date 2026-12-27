@@ -5,6 +5,8 @@ import random
 import warnings
 from typing import List, Tuple
 
+import numpy as np
+
 from .radar import Radar
 from .rangefinder import RangeFinder
 
@@ -21,7 +23,8 @@ from .rangefinder import RangeFinder
 RADAR_MODELS = ("corrected", "reference")
 
 #: Wedge bounds in degrees for the reference model, in the C#'s own order:
-#: front (straddling zero), left, rear, right.
+#: ahead (straddling zero), then the robot's right, behind and left -- the
+#: order the corrected wedges are in too.
 REFERENCE_RADAR_BINS = ((315.0, 405.0), (45.0, 135.0), (135.0, 225.0), (225.0, 315.0))
 
 
@@ -276,17 +279,31 @@ class Robot:
         magnifying the heading by 180/3.14. Kept verbatim rather than
         corrected: the reference's champions were selected against this
         sensor, and "fixing" it changes what the task is.
+
+        The routine is written in the C#'s frame, where y grows down the map
+        and a positive heading is a clockwise turn. Headings here are signed
+        the other way, hence the first line. The single-precision steps are
+        the C#'s too: it subtracts the robot's position as a float and holds
+        the bearing in a float.
         """
+        single = np.float32
         gx, gy = float(int(goal.x)), float(int(goal.y))
         x, y = self.location
+        reference_heading = -self.heading
 
-        rotation = -(self.heading * 180.0 / 3.14)  # degrees ...
+        # temp.rotate(-(owner.heading * 180 / 3.14), owner.circle.p): degrees ...
+        rotation = -(reference_heading * 180.0 / 3.14)
         cos_a, sin_a = math.cos(rotation), math.sin(rotation)  # ... used as radians
         ox, oy = gx - x, gy - y
         rotated_x = cos_a * ox - sin_a * oy + x
         rotated_y = sin_a * ox + cos_a * oy + y
 
-        angle = _reference_point_angle(rotated_x - x, rotated_y - y) * 57.297
+        # temp.x -= (float)owner.circle.p.x; angle = (float)temp.angle() * 57.297f
+        rotated_x -= float(single(x))
+        rotated_y -= float(single(y))
+        angle = float(
+            single(_reference_point_angle(rotated_x, rotated_y)) * single(57.297)
+        )
         for radar, (low, high) in zip(self.radars, REFERENCE_RADAR_BINS):
             radar.detecting = int(
                 (low <= angle < high) or (low <= angle + 360.0 < high)

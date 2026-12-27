@@ -167,3 +167,41 @@ def test_robot_starts_facing_up_the_map():
     robot.update_position()
     assert robot.location[1] < 387.0
     assert robot.location[0] == pytest.approx(205.0, abs=1e-9)
+
+
+# -- the reference radar against the C# engine ---------------------------------
+
+# Readings of the C# engine's PieSliceSensorArray (PIESLICE=shipped) while a
+# controller gathered food: the robot's position, its heading in the engine's
+# own clockwise-positive frame, and the wedge the engine lit for a target at
+# (276, 551).
+ENGINE_RADAR_READINGS = [
+    (345.45316548292624, 513.0666159111196, 4.534082780124627, 0),
+    (345.45316548292624, 513.0666159111196, 4.219984719993554, 0),
+    (312.2473975594865, 518.5710076227781, 2.9890626392379636, 0),
+    (345.2361895574761, 544.3230754456495, 4.7268729127144615, 1),
+    (345.4531398573759, 513.0666121071272, 2.9660104312915427, 1),
+    (312.2354475594073, 518.5755799557376, 2.7440406738832825, 1),
+    (344.99538416861316, 589.0200055798418, 4.710057750065025, 2),
+    (345.45313985791626, 513.0666121070313, 3.2776298024673087, 2),
+    (345.0000000000054, 590.9999999990698, 5.037968164771846, 2),
+    (345.45316548286684, 513.0666159110626, 3.9059343137759788, 3),
+    (345.4531646271587, 513.0666154975091, 3.5917815663833244, 3),
+    (345.0000000000054, 590.9999999990698, 5.028531987257302, 3),
+]
+
+
+@pytest.mark.parametrize("x, y, engine_heading, wedge", ENGINE_RADAR_READINGS)
+def test_reference_radar_lights_the_wedge_the_engine_lit(x, y, engine_heading, wedge):
+    """The scrambled sensor is only a reproduction if it scrambles the same way.
+
+    The engine turns clockwise for a positive heading and this package
+    anticlockwise, so the engine's heading is the negative of ours. Getting
+    that sign wrong still yields a plausible scrambled sensor -- one wedge
+    lit, changing ~229 times a revolution -- that agrees with the engine on
+    fewer than half of all steps.
+    """
+    robot = Robot((x, y), radar_model="reference")
+    robot.heading = -engine_heading
+    robot.update_radars(Goal(276.0, 551.0))
+    assert [r.get_value() for r in robot.radars].index(1) == wedge
