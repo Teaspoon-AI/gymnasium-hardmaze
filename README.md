@@ -108,6 +108,52 @@ food radius are reconstructions documented in
 `envs/dual_task_env.py`, since the original experiment configuration was never
 released.
 
+### Reproducing the C# engine
+
+Both environments were ported from the simulator of Risi's ES-HyperNEAT
+release (C#). By default they keep that simulator's task and correct its
+arithmetic: pi is pi, the goal sensor is a clean compass. The options below
+put the original behaviour back, one piece at a time. All are opt-in; the
+defaults are the first value listed.
+
+| Option | Values | What it selects |
+|--------|--------|-----------------|
+| `radar_model` | `"corrected"`, `"reference"`, `"reference_radians"` | The pie-slice sensor: a clean compass; the original as shipped, which passes degrees where radians are expected and so scrambles the bearing (the engine's `PIESLICE=shipped`); or the original with only that unit error removed (`PIESLICE=corrected`), a compass whose wedge edges sit up to 0.09 degrees off the quarter turns. |
+| `turn_rate` | `"reference"`, `"paper"` | `(left - right) * 24.3` degrees per step, the original's 4.28 rad/s; or `(left - right) * 18`, the rate the paper states (`TURNSPEED=paper`). |
+| `arithmetic` | `"corrected"`, `"reference"` | Double precision and a start heading of exactly 90 degrees; or the original's arithmetic: the start heading is 270 degrees converted with pi as 3.14 (0.14 degrees off vertical) and the motor and sensor arithmetic is single precision. |
+| `max_steps` | `HardMaze-v0`: none; `DualTask-v0`: 454 | Steps before truncation. The original runs 455: its loop takes the step that crosses 45 s. |
+| `food_placement` (`DualTask-v0`) | `"fixed"`, `"random"`, `"run"` | `"run"` is the engine's `DUALTASK_FOOD=run`: the world file's first food item, then three drawn once and kept for the life of the environment. |
+| `food_positions` (`DualTask-v0`) | four `(x, y)` | A food circuit handed in directly, for example the one a C# run drew. |
+
+`preset="engine_paper"` sets all of them at once, to the engine as it runs
+with the paper's turn rate (an option passed explicitly still wins):
+
+```python
+maze = gym.make("HardMaze-v0", preset="engine_paper")
+# radar_model="reference_radians", turn_rate="paper", arithmetic="reference", max_steps=455
+
+dual = gym.make("DualTask-v0", preset="engine_paper", food_positions=circuit)
+# env_file="dualtask_env_figure_room.xml", radar_model="reference", turn_rate="paper",
+# arithmetic="reference", max_steps=455, food_placement="run"
+```
+
+With the preset, replaying the motor outputs the engine recorded reproduces
+its observations exactly and its positions, headings and fitness to within
+1e-9 over full 455-step episodes (`tests/test_engine_parity.py`). To get the
+engine's fitness for a controller of your own, the controller must also do
+what the engine's does: return single-precision outputs, with no scaling of
+the turn outputs. Two differences remain by design: an episode here still
+ends (`terminated`) on reaching the goal or eating the fourth food item, where
+the engine idles on to step 455 with the fitness already final; and the dual
+task's random food circuit comes from the C# run's own random number
+generator, so reproducing a particular run means passing its circuit as
+`food_positions`.
+
+Note that `radar_model="reference"` reads as the engine's sensor does only
+from the engine's heading, which `arithmetic="reference"` provides: the
+sensor multiplies the heading by about 57 before using it, so even the 0.14
+degree difference in start heading changes every reading.
+
 ### Observation Space
 
 The observation space is a vector containing:
