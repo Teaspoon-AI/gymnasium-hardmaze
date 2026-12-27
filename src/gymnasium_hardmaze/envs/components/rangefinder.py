@@ -1,5 +1,7 @@
 """Rangefinder component for distance sensing in maze environments."""
 
+import numpy as np
+
 # Readings at or below this, after normalization, are reported as 0.0.
 #
 # From the reference implementation's `Khepera3RobotModel.doAction`, which
@@ -32,17 +34,27 @@ class RangeFinder:
             sensor has not been updated yet.
     """
 
-    def __init__(self, angle: float, actual_range: float, robot_size: float):
+    def __init__(
+        self,
+        angle: float,
+        actual_range: float,
+        robot_size: float,
+        arithmetic: str = "corrected",
+    ):
         """Initialize a rangefinder sensor.
 
         Args:
             angle: Sensor orientation relative to robot heading (radians).
             actual_range: Sensing range out from the robot's skin.
             robot_size: Radius of the robot carrying the sensor.
+            arithmetic: ``"corrected"`` normalizes in double precision;
+                ``"reference"`` does it in single precision, as the C#
+                engine does (see ``ARITHMETIC_MODELS`` in ``robot``).
         """
         self.angle = angle
         self.actual_range = actual_range
         self.robot_size = robot_size
+        self.arithmetic = arithmetic
         self.max_range = actual_range + robot_size
         self.distance = -1.0
 
@@ -55,6 +67,18 @@ class RangeFinder:
         Returns:
             float: Normalized distance in range [0, 1].
         """
+        if self.arithmetic == "reference":
+            # (float)(val - defaultRobotSize()) / (float)actualRange, then the
+            # clamp and the floor, all on single-precision values.
+            reading = np.float32(self.distance - self.robot_size) / np.float32(
+                self.actual_range
+            )
+            if reading > np.float32(1.0):
+                reading = np.float32(1.0)
+            if reading <= np.float32(SENSOR_FLOOR):
+                reading = np.float32(0.0)
+            return float(reading)
+
         value = min((self.distance - self.robot_size) / self.actual_range, 1.0)
         if value <= SENSOR_FLOOR:
             value = 0.0
