@@ -12,6 +12,7 @@ import gymnasium_hardmaze.envs.utils as utils
 
 from .environment import Environment
 from .fitness_function_factory import FitnessFunctionFactory
+from .presets import resolve_options
 from .rendering.renderer import Renderer
 
 # These values are kept identical to the original C# implementation
@@ -37,6 +38,8 @@ class MazeEnv(gym.Env, EzPickle):
         action_space (spaces.Box): Action space for the robot.
         observation_space (spaces.Box): Observation space from sensors.
         previous_fitness (float): Previous step's total fitness for delta calculation.
+        max_steps (Optional[int]): Steps after which an episode is truncated,
+            or None for no limit.
     """
 
     metadata = {
@@ -49,6 +52,11 @@ class MazeEnv(gym.Env, EzPickle):
         env_file: str = "default_environment.xml",
         render_mode: Optional[str] = None,
         time_step=0.099,
+        radar_model: Optional[str] = None,
+        turn_rate: Optional[str] = None,
+        arithmetic: Optional[str] = None,
+        max_steps: Optional[int] = None,
+        preset: Optional[str] = None,
     ):
         """Initialize the maze environment.
 
@@ -56,18 +64,72 @@ class MazeEnv(gym.Env, EzPickle):
             env_file: Path to the XML environment file.
             render_mode: Rendering mode ('human' or 'rgb_array').
             time_step: Time step between control updates (in seconds).
+            radar_model: Goal-sensor model: ``"corrected"`` (the default),
+                ``"reference"`` or ``"reference_radians"``.
+            turn_rate: ``"reference"`` (the default, 24.3 degrees per step at
+                most) or ``"paper"`` (18 degrees per step).
+            arithmetic: ``"corrected"`` (the default) or ``"reference"``
+                (the C# engine's own arithmetic and start heading).
+            max_steps: Truncate an episode after this many steps. The default
+                is no limit.
+            preset: A named option set from :mod:`.presets`; it supplies the
+                options above that are left unset.
+
+        Raises:
+            ValueError: If ``preset`` or a model name is unknown, or
+                ``max_steps`` is not positive.
         """
-        EzPickle.__init__(self, env_file, render_mode, time_step)
+        EzPickle.__init__(
+            self,
+            env_file,
+            render_mode,
+            time_step,
+            radar_model,
+            turn_rate,
+            arithmetic,
+            max_steps,
+            preset,
+        )
         self.env_file = env_file
         self.render_mode = render_mode
+        self.preset = preset
+
+        options = resolve_options(
+            preset,
+            "HardMaze",
+            {
+                "radar_model": "corrected",
+                "turn_rate": "reference",
+                "arithmetic": "corrected",
+                "max_steps": None,
+            },
+            radar_model=radar_model,
+            turn_rate=turn_rate,
+            arithmetic=arithmetic,
+            max_steps=max_steps,
+        )
+        self.radar_model: str = options["radar_model"]
+        self.turn_rate: str = options["turn_rate"]
+        self.arithmetic: str = options["arithmetic"]
+        self.max_steps: Optional[int] = options["max_steps"]
+        if self.max_steps is not None:
+            self.max_steps = int(self.max_steps)
+            if self.max_steps < 1:
+                raise ValueError(f"max_steps must be positive, got {max_steps!r}")
 
         # Load the environment from XML
-        self.env = Environment(self.env_file)
+        self.env = Environment(
+            self.env_file,
+            radar_model=self.radar_model,
+            turn_rate=self.turn_rate,
+            arithmetic=self.arithmetic,
+        )
 
         # Initialize state
         self.pois_reached = [False] * len(self.env.pois)
         self.reached_goal = False
         self.previous_fitness = 0.0  # Track previous fitness for delta calculation
+        self._steps = 0
 
         # Set up renderer if needed
         self.renderer: Optional[Renderer] = None
@@ -111,6 +173,7 @@ class MazeEnv(gym.Env, EzPickle):
         self.pois_reached = [False] * len(self.env.pois)
         self.reached_goal = False
         self.previous_fitness = 0.0  # Reset previous fitness
+        self._steps = 0
 
         # Update sensors
         self.env.robot.update_rangefinders(self.env.walls)
@@ -150,14 +213,21 @@ class MazeEnv(gym.Env, EzPickle):
         reward = self._calculate_reward_delta()
 
         # Check if episode is done
+        self._steps += 1
         terminated = reached_goal_this_step
-        truncated = False
+        truncated = (
+            not terminated
+            and self.max_steps is not None
+            and self._steps >= self.max_steps
+        )
 
         # Additional info
         info = {
             "pois_reached": self.pois_reached,
             "reached_goal": self.reached_goal,
             "robot_position": self.env.robot.location,
+            "fitness": self.previous_fitness,
+            "steps": self._steps,
         }
 
         # Render if needed
@@ -375,7 +445,8 @@ class HardMazeEnvV0(MazeEnv):
 
     The episode is considered `terminated` if the robot reaches the goal location
     (i.e., its distance to the goal is less than 35.0 units). There are no other
-    termination conditions. `truncated` is always `False`.
+    termination conditions. `truncated` is `False` unless `max_steps` is set, in
+    which case it is raised on that step.
 
     ## Arguments
 
@@ -391,6 +462,33 @@ class HardMazeEnvV0(MazeEnv):
     - `render_mode`: The rendering mode, either `"human"` to display the
       environment or `"rgb_array"` to return frames as numpy arrays.
     - `time_step`: The duration of each simulation step in seconds. Defaults to `0.099`.
+    - `radar_model`: `"corrected"` (default; the goal compass described above),
+      `"reference"` (the original C# pie-slice sensor as shipped, which
+      scrambles the bearing) or `"reference_radians"` (the original routine
+      with its degrees-for-radians error removed: a compass whose wedge edges
+      sit up to 0.09 degrees off the quarter turns).
+    - `turn_rate`: `"reference"` (default; `(left - right) * 24.3` degrees per
+      step, the original's 4.28 rad/s) or `"paper"` (`(left - right) * 18`
+      degrees per step, the rate Risi & Stanley 2012 state).
+    - `arithmetic`: `"corrected"` (default) or `"reference"`, which starts the
+      robot at the original's heading (270 degrees converted with pi as 3.14,
+      0.14 degrees off vertical) and repeats its single-precision motor and
+      sensor arithmetic.
+    - `max_steps`: Truncate after this many steps. Defaults to no limit; the
+      original evaluates for 455.
+    - `preset`: `"engine_paper"` sets the four options above to
+      `reference_radians`, `paper`, `reference` and 455, which reproduces the
+      C# engine run with `PIESLICE=corrected TURNSPEED=paper` step for step.
+      See `envs.presets`.
+
+    ## Reproducing the C# engine
+
+    With `preset="engine_paper"` a controller that returns the engine's motor
+    outputs follows the engine's trajectory: positions and headings agree to
+    within 1e-9 over a 455-step episode and the fitness to within 1e-9 (see
+    `tests/test_engine_parity.py`, which replays trajectories recorded from the
+    engine). The engine itself does not stop at the goal; here the episode
+    still terminates there, with the fitness already at its final 10.
 
     """
 
@@ -400,6 +498,11 @@ class HardMazeEnvV0(MazeEnv):
         env_file: str = "hardmaze_env.xml",
         render_mode: Optional[str] = None,
         time_step: float = 0.099,
+        radar_model: Optional[str] = None,
+        turn_rate: Optional[str] = None,
+        arithmetic: Optional[str] = None,
+        max_steps: Optional[int] = None,
+        preset: Optional[str] = None,
     ):
         """Initialize a hard maze environment."""
         # We still force the default XML unless the caller overrides it.
@@ -407,4 +510,9 @@ class HardMazeEnvV0(MazeEnv):
             env_file=env_file,
             render_mode=render_mode,
             time_step=time_step,
+            radar_model=radar_model,
+            turn_rate=turn_rate,
+            arithmetic=arithmetic,
+            max_steps=max_steps,
+            preset=preset,
         )

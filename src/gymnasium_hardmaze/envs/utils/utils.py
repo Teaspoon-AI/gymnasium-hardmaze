@@ -81,6 +81,23 @@ def collide(wall: Wall, robot: Robot) -> bool:
     by = robot.location[1]
 
     rad = robot.default_robot_size
+
+    if getattr(robot, "arithmetic", "corrected") == "reference":
+        # EngineUtilities.collide(Wall, Robot), operation for operation: the
+        # squared distances are compared as computed, never rooted and
+        # squared again, so a contact decided in the last bit goes the same
+        # way it does in the C# engine.
+        ex, ey = a2x - a1x, a2y - a1y
+        r = ((bx - a1x) * ex + (by - a1y) * ey) / (ex * ex + ey * ey)
+        px = a1x + r * ex
+        py = a1y + r * ey
+        rad_sq = rad * rad
+        if 0.0 <= r <= 1.0:
+            return (bx - px) * (bx - px) + (by - py) * (by - py) < rad_sq
+        d1 = (a1x - bx) * (a1x - bx) + (a1y - by) * (a1y - by)
+        d2 = (a2x - bx) * (a2x - bx) + (a2y - by) * (a2y - by)
+        return d1 < rad_sq or d2 < rad_sq
+
     length_sq = wall.length_sq()
 
     # Avoid division by zero
@@ -109,6 +126,7 @@ def intersection(
     B: tuple[float, float],
     C: tuple[float, float],
     D: tuple[float, float],
+    parallel_tolerance: float = 1e-6,
 ) -> tuple[float, float] | None:
     """Calculate intersection point of two line segments.
 
@@ -117,6 +135,9 @@ def intersection(
         B: Second point of first line segment.
         C: First point of second line segment.
         D: Second point of second line segment.
+        parallel_tolerance: Segments whose cross product is smaller than
+            this in magnitude are treated as parallel. The C# engine's
+            ``Line2D.intersection`` tests for exactly zero.
 
     Returns:
         Optional[Tuple[float, float]]: Intersection point or None if no intersection.
@@ -127,7 +148,10 @@ def intersection(
     sTop = (A[1] - C[1]) * (B[0] - A[0]) - (A[0] - C[0]) * (B[1] - A[1])
     sBot = (B[0] - A[0]) * (D[1] - C[1]) - (B[1] - A[1]) * (D[0] - C[0])
 
-    if abs(rBot) < 1e-6 or abs(sBot) < 1e-6:
+    if parallel_tolerance > 0.0:
+        if abs(rBot) < parallel_tolerance or abs(sBot) < parallel_tolerance:
+            return None
+    elif rBot == 0 or sBot == 0:
         return None
 
     r = rTop / rBot
@@ -147,6 +171,7 @@ def raycast(
     a1x: float,
     a1y: float,
     heading: float,
+    arithmetic: str = "corrected",
 ) -> float:
     """Cast a ray and find the distance to the nearest wall.
 
@@ -162,6 +187,11 @@ def raycast(
         a1x: X-coordinate of ray origin.
         a1y: Y-coordinate of ray origin.
         heading: Current heading angle in radians.
+        arithmetic: ``"reference"`` intersects the way the C# engine's
+            ``StandardCollision.Raycast`` does -- the wall is the first
+            segment and the ray the second, and only an exactly zero cross
+            product counts as parallel -- so the distance comes out the same
+            to the last bit. The geometry is the same either way.
 
     Returns:
         float: Distance to the nearest wall, or ``finder.max_range`` if the ray
@@ -178,10 +208,17 @@ def raycast(
         p2 = (a2x, a2y)
         p3 = (wall.ax, wall.ay)
         p4 = (wall.bx, wall.by)
-        point = intersection(p1, p2, p3, p4)
+        if arithmetic == "reference":
+            point = intersection(p3, p4, p1, p2, parallel_tolerance=0.0)
+        else:
+            point = intersection(p1, p2, p3, p4)
 
         if point is not None:
-            curr_distance = distance(a1x, a1y, point[0], point[1])
+            if arithmetic == "reference":
+                dx, dy = a1x - point[0], a1y - point[1]
+                curr_distance = math.sqrt(dx * dx + dy * dy)
+            else:
+                curr_distance = distance(a1x, a1y, point[0], point[1])
             if curr_distance < shortest_distance:
                 shortest_distance = curr_distance
 

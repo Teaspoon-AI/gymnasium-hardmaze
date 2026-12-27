@@ -1,0 +1,195 @@
+diff -ruN --strip-trailing-cr a/Engine/Experiments/MultiAgentExperiment.cs b/Engine/Experiments/MultiAgentExperiment.cs
+--- a/Engine/Experiments/MultiAgentExperiment.cs
++++ b/Engine/Experiments/MultiAgentExperiment.cs
+@@ -336,6 +336,11 @@
+                 if (beh_char != null)
+                     beh_char.update(this, ip);
+                 fit_fun.update(this, e, ip);
++                if (TraceLog.on)
++                {
++                    double[] o2;
++                    TraceLog.Step(ip.timeSteps, rbts[0], rbts[0].collide_last, fit_fun.calculate(this, e, ip, out o2));
++                }
+             }
+             return false;
+         }
+@@ -402,6 +407,10 @@
+                     inst.timeSteps = 0;
+                     inst.collisionManager = collisionManager.copy();
+                     inst.collisionManager.Initialize(env, this, inst.robots);
++                    if (TraceLog.on)
++                        TraceLog.w.WriteLine("{\"env\": \"" + System.IO.Path.GetFileName(env.name) + "\", \"x\": " + TraceLog.R(inst.robots[0].location.x) + ", \"y\": " + TraceLog.R(inst.robots[0].location.y)
++                            + ", \"heading\": " + TraceLog.R(inst.robots[0].heading) + ", \"goal\": [" + TraceLog.R(env.goal_point.x) + "," + TraceLog.R(env.goal_point.y) + "], \"max_distance\": " + TraceLog.R(env.maxDistance)
++                            + ", \"radar_disabled\": " + (env.radarDisabled ? "true" : "false") + ", \"timestep_f\": " + TraceLog.R((double)(float)inst.timestep) + "}");
+
+                     try
+                     {
+@@ -434,6 +443,7 @@
+
+                     double thisFit = inst.ff.calculate(this, env, inst, out behavior.objectives);
+                     fitnesses[evals] = thisFit;
++                    if (TraceLog.on) TraceLog.w.WriteLine("{\"env_fitness\": " + TraceLog.R(thisFit) + ", \"steps\": " + inst.timeSteps + "}");
+                     tempFit += thisFit;
+
+
+@@ -458,6 +468,11 @@
+             return fitness / environmentList.Count;
+
+ 		}
++        public double TraceEvaluate(INetwork network)
++        {
++            SharpNeatLib.BehaviorType b;
++            return evaluateNetwork(network, out b, null);
++        }
+         private double variance(double[] x) //TODO this should be moved somewhere else
+         {
+             double sum = 0;
+@@ -494,4 +509,22 @@
+
+         #endregion
+     }
++
++    public static class TraceLog
++    {
++        public static bool on = false;
++        public static System.IO.TextWriter w;
++        public static float[] inputs;
++        public static float[] outputs;
++        public static double[] raw;
++        public static string R(double v) { return v.ToString("R", System.Globalization.CultureInfo.InvariantCulture); }
++        static string F(float[] a) { var p = new List<string>(); foreach (float f in a) p.Add(R((double)f)); return "[" + string.Join(",", p.ToArray()) + "]"; }
++        static string D(double[] a) { var p = new List<string>(); foreach (double f in a) p.Add(R(f)); return "[" + string.Join(",", p.ToArray()) + "]"; }
++        public static void Step(int t, Robot r, bool collide, double fitness)
++        {
++            w.WriteLine("{\"t\": " + t + ", \"in\": " + F(inputs) + ", \"raw\": " + D(raw) + ", \"out\": " + F(outputs)
++                + ", \"x\": " + R(r.location.x) + ", \"y\": " + R(r.location.y) + ", \"h\": " + R(r.heading)
++                + ", \"c\": " + (collide ? 1 : 0) + ", \"f\": " + R(fitness) + "}");
++        }
++    }
+ }
+diff -ruN --strip-trailing-cr "a/Engine/Fitness Functions/DualTaskFitness.cs" "b/Engine/Fitness Functions/DualTaskFitness.cs"
+--- "a/Engine/Fitness Functions/DualTaskFitness.cs"
++++ "b/Engine/Fitness Functions/DualTaskFitness.cs"
+@@ -66,6 +66,7 @@
+             return m < FOOD_WALL_MARGIN ? m : FOOD_WALL_MARGIN;
+         }
+
++        static bool foodAnnounced = false;
+         static string foodMode = null;
+         static List<Point> runFood = null;
+         static readonly object cfgLock = new object();
+@@ -172,6 +173,13 @@
+             if (!foodScenario) return;
+
+             foods = buildFoodSequence(e);
++            {
++                var parts = new List<string>();
++                foreach (Point q in foods) parts.Add("[" + q.X + "," + q.Y + "]");
++                string line = "{\"foods\": [" + string.Join(",", parts.ToArray()) + "]}";
++                if (TraceLog.on) TraceLog.w.WriteLine(line);
++                else if (!foodAnnounced) { foodAnnounced = true; Console.WriteLine("FOODS " + line); }
++            }
+             //The first item is where the radars are already pointing at time zero.
+             environmentRetarget(e, foods[0]);
+         }
+@@ -205,6 +213,13 @@
+             {
+                 lock (cfgLock)
+                 {
++                    string pin = System.Environment.GetEnvironmentVariable("DUALTASK_FOOD_PIN");
++                    if (runFood == null && pin != null)
++                    {
++                        runFood = new List<Point>();
++                        foreach (string xy in pin.Split(';'))
++                            runFood.Add(new Point(int.Parse(xy.Split(',')[0]), int.Parse(xy.Split(',')[1])));
++                    }
+                     if (runFood == null)
+                         runFood = drawSequence(e, filePois[0]);
+                     return runFood;
+diff -ruN --strip-trailing-cr "a/Engine/Robot Models/Khepera3RobotModel.cs" "b/Engine/Robot Models/Khepera3RobotModel.cs"
+--- "a/Engine/Robot Models/Khepera3RobotModel.cs"
++++ "b/Engine/Robot Models/Khepera3RobotModel.cs"
+@@ -75,6 +75,12 @@
+ 				}
+             }
+
++            if (TraceLog.on)
++            {
++                TraceLog.inputs = (float[])inputs.Clone();
++                TraceLog.raw = new double[sensors.Count];
++                for (int j = 0; j < sensors.Count; j++) TraceLog.raw[j] = sensors[j].get_value_raw();
++            }
+             agentBrain.setInputSignals(id, inputs);
+         }
+
+diff -ruN --strip-trailing-cr "a/Engine/Robot Models/MazeRobotPieSlice.cs" "b/Engine/Robot Models/MazeRobotPieSlice.cs"
+--- "a/Engine/Robot Models/MazeRobotPieSlice.cs"
++++ "b/Engine/Robot Models/MazeRobotPieSlice.cs"
+@@ -101,6 +101,7 @@
+         {
+             float speed = 20.0f;
+             float turnSpeed = TurnSpeed();
++            if (TraceLog.on) TraceLog.outputs = (float[])outputs.Clone();
+
+             velocity = speed * outputs[1];
+             heading += (outputs[2] - outputs[0]) * turnSpeed * timeStep;
+diff -ruN --strip-trailing-cr a/Trace.cs b/Trace.cs
+--- a/Trace.cs
++++ b/Trace.cs
+@@ -0,0 +1,56 @@
++// Scratch tool: evaluates saved K^2 genomes in the engine with per-step tracing.
++//   mono trace.exe EXP.xml OUT.jsonl [--only ID,ID] FILE.xml...
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.IO;
++using System.Xml;
++using Engine;
++using K2;
++using SharpNeatLib;
++using SharpNeatLib.Evolution;
++using SharpNeatLib.NeuralNetwork;
++
++public static class Trace
++{
++    public static int Main(string[] args)
++    {
++        SimulatorExperiment sim = AgentsK2.LoadExperiment(args[0], 12);
++        K2Config cfg0 = AgentsK2.TaskConfig(sim);
++        var w = new StreamWriter(args[1]);
++        TraceLog.w = w;
++        HashSet<string> only = null;
++        bool steps = true;
++        for (int at = 2; at < args.Length; at++)
++        {
++            if (args[at] == "--only") { only = new HashSet<string>(args[++at].Split(',')); continue; }
++            if (args[at] == "--no-steps") { steps = false; continue; }
++            string file = args[at];
++            K2Config cfg = AgentsK2.TaskConfig(sim);
++            var doc = new XmlDocument();
++            doc.Load(file);
++            var genomes = new List<K2Genome>();
++            if (doc.DocumentElement.Name == "k2-population")
++            {
++                long generation;
++                foreach (IGenome g in K2Genome.ReadPopulation(doc, cfg, out generation)) genomes.Add((K2Genome)g);
++            }
++            else genomes.Add(K2Genome.Read(doc.DocumentElement, cfg));
++            foreach (K2Genome g in genomes)
++            {
++                if (only != null && !only.Contains(g.GenomeId.ToString())) continue;
++                double recorded = g.Fitness;
++                INetwork net = g.Decode(null);
++                w.WriteLine("{\"genome\": " + g.GenomeId + ", \"file\": \"" + Path.GetFileName(file) + "\", \"recorded\": " + TraceLog.R(recorded) + ", \"decodes\": " + (net != null ? "true" : "false") + "}");
++                if (net == null) continue;
++                TraceLog.on = steps;
++                double fit = ((MultiAgentExperiment)sim).TraceEvaluate(net);
++                TraceLog.on = false;
++                w.WriteLine("{\"genome_fitness\": " + TraceLog.R(fit) + "}");
++                Console.WriteLine(Path.GetFileName(file) + " id " + g.GenomeId + " recorded " + TraceLog.R(recorded) + " now " + TraceLog.R(fit));
++            }
++        }
++        w.Close();
++        return 0;
++    }
++}
