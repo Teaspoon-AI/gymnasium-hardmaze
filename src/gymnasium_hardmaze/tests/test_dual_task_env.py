@@ -1,6 +1,7 @@
 """Dual task environment: world loading, scenario semantics, fitness."""
 
 import math
+from typing import Any
 
 import gymnasium as gym
 import numpy as np
@@ -19,16 +20,21 @@ from gymnasium_hardmaze.envs.dual_task_env import (
 )
 
 
+def _unwrapped(*args: Any, **kwargs: Any) -> Any:
+    """Make an environment and return it unwrapped, untyped for attribute access."""
+    return gym.make(*args, **kwargs).unwrapped
+
+
 @pytest.fixture
 def nav_env():
-    env = gym.make("DualTask-v0", scenario="navigation").unwrapped
+    env = _unwrapped("DualTask-v0", scenario="navigation")
     yield env
     env.close()
 
 
 @pytest.fixture
 def food_env():
-    env = gym.make("DualTask-v0", scenario="food_gathering").unwrapped
+    env = _unwrapped("DualTask-v0", scenario="food_gathering")
     yield env
     env.close()
 
@@ -144,7 +150,7 @@ def _drive(env, target_fn, max_steps=DEFAULT_EVALUATION_STEPS):
         _, reward, terminated, truncated, info = env.step(
             np.array([left, 1.0 if abs(error) < 0.8 else 0.0, right])
         )
-        total += reward
+        total += float(reward)
         if terminated or truncated:
             return total, terminated, info
     return total, False, info
@@ -156,7 +162,7 @@ def test_reward_sum_is_the_paper_fitness_when_idle(nav_env):
     total = 0.0
     for _ in range(5):
         _, reward, _, _, _ = nav_env.step(np.zeros(3))
-        total += reward
+        total += float(reward)
     d = math.hypot(255.0 - 395.0, 393.0 - 184.0)
     assert total == pytest.approx(1.0 - d / nav_env.env.max_distance)
 
@@ -225,8 +231,8 @@ def test_truncates_at_the_evaluation_limit(nav_env):
 
 
 def test_runs_are_deterministic():
-    first = gym.make("DualTask-v0", scenario="food_gathering").unwrapped
-    second = gym.make("DualTask-v0", scenario="food_gathering").unwrapped
+    first = _unwrapped("DualTask-v0", scenario="food_gathering")
+    second = _unwrapped("DualTask-v0", scenario="food_gathering")
     a, _ = first.reset()
     b, _ = second.reset()
     assert np.array_equal(a, b)
@@ -408,7 +414,9 @@ class TestFoodRoom:
         nav = DualTaskEnvV0(env_file=FIGURE_ROOM, scenario="navigation")
         food = DualTaskEnvV0(env_file=FIGURE_ROOM, scenario="food_gathering")
         assert nav._max_distance["navigation"] == pytest.approx(math.hypot(479, 350))
-        assert food._max_distance["food_gathering"] == pytest.approx(math.hypot(190, 190))
+        assert food._max_distance["food_gathering"] == pytest.approx(
+            math.hypot(190, 190)
+        )
         # start-of-episode navigation fitness matches Risi's engine
         nav.reset(seed=0)
         assert nav._scenario_fitness() == pytest.approx(0.576, abs=1e-3)
@@ -591,7 +599,7 @@ class TestEngineOptions:
         env.close()
 
     def test_engine_preset_sets_the_engine_options(self):
-        env = gym.make("DualTask-v0", preset="engine_paper").unwrapped
+        env = _unwrapped("DualTask-v0", preset="engine_paper")
         assert (
             env.env_file,
             env.max_steps,
@@ -611,13 +619,13 @@ class TestEngineOptions:
         env.close()
 
     def test_an_explicit_option_overrides_the_preset(self):
-        env = gym.make(
+        env = _unwrapped(
             "DualTask-v0",
             preset="engine_paper",
             food_placement="fixed",
             max_steps=100,
             radar_model="corrected",
-        ).unwrapped
+        )
         assert (env.food_placement, env.max_steps, env.radar_model) == (
             "fixed",
             100,

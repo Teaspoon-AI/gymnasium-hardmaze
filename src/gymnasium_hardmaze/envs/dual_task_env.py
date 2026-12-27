@@ -1,4 +1,4 @@
-"""Dual task environment: navigation and food gathering with one body.
+r"""Dual task environment: navigation and food gathering with one body.
 
 The dual task of Risi & Stanley, *An Enhanced Hypercube-Based Encoding for
 Evolving the Placement, Density, and Connectivity of Neurons* (Artificial Life
@@ -122,6 +122,7 @@ FOOD_WALL_MARGIN_FRACTION = 0.15
 def food_wall_margin(width: float, height: float) -> float:
     """Inset for randomly drawn food, for a room of this size."""
     return min(FOOD_WALL_MARGIN, FOOD_WALL_MARGIN_FRACTION * min(width, height))
+
 
 # Radius within which the navigation goal counts as reached. From the
 # SingleGoalPoint fitness function named by ENV_dual_task.xml.
@@ -301,14 +302,14 @@ class DualTaskEnvV0(gym.Env, EzPickle):
             )
         if render_mode is not None:
             raise NotImplementedError("DualTask-v0 does not render yet")
-        self.env_file = env_file
+        self.env_file: str = options["env_file"]
         self.scenario = scenario
-        self.max_steps = int(max_steps)
+        self.max_steps: int = int(options["max_steps"])
         self.render_mode = render_mode
         self.food_placement = food_placement
-        self.radar_model = radar_model
-        self.turn_rate = turn_rate
-        self.arithmetic = arithmetic
+        self.radar_model: str = options["radar_model"]
+        self.turn_rate: str = options["turn_rate"]
+        self.arithmetic: str = options["arithmetic"]
         self.preset = preset
         if food_positions is not None and food_placement == "random":
             raise ValueError(
@@ -317,9 +318,9 @@ class DualTaskEnvV0(gym.Env, EzPickle):
 
         self.env = Environment(
             self.env_file,
-            radar_model=radar_model,
-            turn_rate=turn_rate,
-            arithmetic=arithmetic,
+            radar_model=self.radar_model,
+            turn_rate=self.turn_rate,
+            arithmetic=self.arithmetic,
         )
         if self.env.aoi_rectangle is None:
             raise ValueError(f"{env_file} has no AOIRectangle; not a dual-task world")

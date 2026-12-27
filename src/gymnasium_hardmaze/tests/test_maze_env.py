@@ -1,10 +1,17 @@
 """Basic tests for the maze environment."""
 
+from typing import Any
+
 import gymnasium as gym
 import numpy as np
 import pytest  # noqa: F401
 
 import gymnasium_hardmaze  # noqa: F401
+
+
+def _unwrapped(*args: Any, **kwargs: Any) -> Any:
+    """Make an environment and return it unwrapped, untyped for attribute access."""
+    return gym.make(*args, **kwargs).unwrapped
 
 
 def test_environment_creation():
@@ -83,7 +90,7 @@ def test_pickling_roundtrip():
 
 
 def test_default_options_are_the_corrected_models():
-    env = gym.make("HardMaze-v0").unwrapped
+    env = _unwrapped("HardMaze-v0")
     assert (env.radar_model, env.turn_rate, env.arithmetic, env.max_steps) == (
         "corrected",
         "reference",
@@ -96,13 +103,13 @@ def test_default_options_are_the_corrected_models():
 
 def test_default_trajectory_is_unchanged():
     """Pinned from the release before the options existed (commit 3977bed)."""
-    env = gym.make("HardMaze-v0").unwrapped
+    env = _unwrapped("HardMaze-v0")
     rng = np.random.default_rng(12345)
     env.reset(seed=0)
     total = 0.0
     for _ in range(300):
         _, reward, _, _, _ = env.step(rng.random(3).astype(np.float32))
-        total += reward
+        total += float(reward)
     assert env.env.robot.location == (236.09187724333034, 245.23111675537334)
     assert env.env.robot.heading == -0.5455148653712018
     assert total == 0.8305503000070229
@@ -111,12 +118,12 @@ def test_default_trajectory_is_unchanged():
 
 def test_options_reach_the_robot_and_survive_reset():
     """Environment.reset() rebuilds the robot, so the models must persist."""
-    env = gym.make(
+    env = _unwrapped(
         "HardMaze-v0",
         radar_model="reference_radians",
         turn_rate="paper",
         arithmetic="reference",
-    ).unwrapped
+    )
     for _ in range(2):
         env.reset(seed=0)
         robot = env.env.robot
@@ -153,14 +160,14 @@ def test_info_reports_the_fitness_the_rewards_sum_to():
     total = 0.0
     for _ in range(50):
         _, reward, _, _, info = env.step(np.array([0.2, 1.0, 0.4], dtype=np.float32))
-        total += reward
+        total += float(reward)
         assert info["fitness"] == pytest.approx(total, abs=1e-12)
     assert info["steps"] == 50
     env.close()
 
 
 def test_engine_preset_sets_the_engine_options():
-    env = gym.make("HardMaze-v0", preset="engine_paper").unwrapped
+    env = _unwrapped("HardMaze-v0", preset="engine_paper")
     assert (env.radar_model, env.turn_rate, env.arithmetic, env.max_steps) == (
         "reference_radians",
         "paper",
@@ -171,9 +178,9 @@ def test_engine_preset_sets_the_engine_options():
 
 
 def test_an_explicit_option_overrides_the_preset():
-    env = gym.make(
+    env = _unwrapped(
         "HardMaze-v0", preset="engine_paper", radar_model="corrected", max_steps=100
-    ).unwrapped
+    )
     assert (env.radar_model, env.turn_rate, env.arithmetic, env.max_steps) == (
         "corrected",
         "paper",

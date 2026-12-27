@@ -21,20 +21,20 @@ diff -ruN --strip-trailing-cr a/Engine/Experiments/MultiAgentExperiment.cs b/Eng
 +                        TraceLog.w.WriteLine("{\"env\": \"" + System.IO.Path.GetFileName(env.name) + "\", \"x\": " + TraceLog.R(inst.robots[0].location.x) + ", \"y\": " + TraceLog.R(inst.robots[0].location.y)
 +                            + ", \"heading\": " + TraceLog.R(inst.robots[0].heading) + ", \"goal\": [" + TraceLog.R(env.goal_point.x) + "," + TraceLog.R(env.goal_point.y) + "], \"max_distance\": " + TraceLog.R(env.maxDistance)
 +                            + ", \"radar_disabled\": " + (env.radarDisabled ? "true" : "false") + ", \"timestep_f\": " + TraceLog.R((double)(float)inst.timestep) + "}");
- 
+
                      try
                      {
 @@ -434,6 +443,7 @@
- 
+
                      double thisFit = inst.ff.calculate(this, env, inst, out behavior.objectives);
                      fitnesses[evals] = thisFit;
 +                    if (TraceLog.on) TraceLog.w.WriteLine("{\"env_fitness\": " + TraceLog.R(thisFit) + ", \"steps\": " + inst.timeSteps + "}");
                      tempFit += thisFit;
- 
- 
+
+
 @@ -458,6 +468,11 @@
              return fitness / environmentList.Count;
- 			
+
  		}
 +        public double TraceEvaluate(INetwork network)
 +        {
@@ -45,7 +45,7 @@ diff -ruN --strip-trailing-cr a/Engine/Experiments/MultiAgentExperiment.cs b/Eng
          {
              double sum = 0;
 @@ -494,4 +509,22 @@
- 
+
          #endregion
      }
 +
@@ -73,14 +73,14 @@ diff -ruN --strip-trailing-cr "a/Engine/Fitness Functions/DualTaskFitness.cs" "b
 @@ -66,6 +66,7 @@
              return m < FOOD_WALL_MARGIN ? m : FOOD_WALL_MARGIN;
          }
- 
+
 +        static bool foodAnnounced = false;
          static string foodMode = null;
          static List<Point> runFood = null;
          static readonly object cfgLock = new object();
 @@ -172,6 +173,13 @@
              if (!foodScenario) return;
- 
+
              foods = buildFoodSequence(e);
 +            {
 +                var parts = new List<string>();
@@ -112,7 +112,7 @@ diff -ruN --strip-trailing-cr "a/Engine/Robot Models/Khepera3RobotModel.cs" "b/E
 @@ -75,6 +75,12 @@
  				}
              }
- 			
+
 +            if (TraceLog.on)
 +            {
 +                TraceLog.inputs = (float[])inputs.Clone();
@@ -121,7 +121,7 @@ diff -ruN --strip-trailing-cr "a/Engine/Robot Models/Khepera3RobotModel.cs" "b/E
 +            }
              agentBrain.setInputSignals(id, inputs);
          }
- 
+
 diff -ruN --strip-trailing-cr "a/Engine/Robot Models/MazeRobotPieSlice.cs" "b/Engine/Robot Models/MazeRobotPieSlice.cs"
 --- "a/Engine/Robot Models/MazeRobotPieSlice.cs"
 +++ "b/Engine/Robot Models/MazeRobotPieSlice.cs"
@@ -130,7 +130,7 @@ diff -ruN --strip-trailing-cr "a/Engine/Robot Models/MazeRobotPieSlice.cs" "b/En
              float speed = 20.0f;
              float turnSpeed = TurnSpeed();
 +            if (TraceLog.on) TraceLog.outputs = (float[])outputs.Clone();
- 
+
              velocity = speed * outputs[1];
              heading += (outputs[2] - outputs[0]) * turnSpeed * timeStep;
 diff -ruN --strip-trailing-cr a/Trace.cs b/Trace.cs

@@ -33,12 +33,19 @@ import gzip
 import json
 import warnings
 from pathlib import Path
+from typing import Any
 
 import gymnasium as gym
 import numpy as np
 import pytest
 
 import gymnasium_hardmaze  # noqa: F401
+
+
+def _unwrapped(*args: Any, **kwargs: Any) -> Any:
+    """Make an environment and return it unwrapped, untyped for attribute access."""
+    return gym.make(*args, **kwargs).unwrapped
+
 
 # The agreement actually observed is ~1e-13: the arithmetic is the engine's,
 # and what is left is the engine's 15-to-17 digit printing of its doubles.
@@ -74,7 +81,7 @@ def replay(env, episode, **reset_kwargs):
 
         np.testing.assert_array_equal(observation, readings, err_msg=f"step {taken}")
         observation, reward, terminated, truncated, info = env.step(action)
-        total += reward
+        total += float(reward)
 
         robot = env.env.robot
         assert robot.location == pytest.approx((x, y), abs=POSE_TOLERANCE), taken
@@ -139,7 +146,7 @@ def test_maze_default_models_drift_from_the_engine():
     Replaying the engine's outputs for genome 211 with only the turn rate
     matched, the robot ends tens of units from where the engine put it.
     """
-    env = gym.make("HardMaze-v0", turn_rate="paper").unwrapped
+    env = _unwrapped("HardMaze-v0", turn_rate="paper")
     env.reset(seed=0)
     for row in MAZE[211]["steps"]:
         env.step(np.array(row[0:3], dtype=np.float32))

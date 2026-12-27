@@ -8,6 +8,7 @@ unlearnable, so they need tests that assert on values rather than on shapes.
 """
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -345,4 +346,5 @@ def test_reference_arithmetic_sees_the_same_walls():
 @pytest.mark.parametrize("option", ["turn_rate", "arithmetic"])
 def test_rejects_unknown_models(option):
     with pytest.raises(ValueError, match=option):
-        Robot((0.0, 0.0), **{option: "approximate"})
+        kwargs: Any = {option: "approximate"}
+        Robot((0.0, 0.0), **kwargs)
