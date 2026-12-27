@@ -66,16 +66,30 @@ Two consequences worth knowing:
   location once consumed by the agent", which ``food_placement="random"``
   implements by drawing uniformly inside the room.
 
+The C# engine
+-------------
+
+``preset="engine_paper"`` reproduces the dual task as the C# engine (Risi's
+ES-HyperNEAT release with a ``DualTaskFitness`` added to it) runs it with
+``PIESLICE=shipped TURNSPEED=paper DUALTASK_FOOD=run``: the 190 x 190 room,
+the shipped pie-slice sensor, 18 degrees of turn per step, 455 steps per
+scenario, the engine's start heading and single-precision arithmetic, and its
+food rule -- the first item is the world file's first, the other three are
+drawn once and kept. See :mod:`.presets`. The draw itself comes from the C#
+run's random number generator, so to score a controller as a particular C#
+run did, hand that run's four positions to ``food_positions``.
+
 Reconstructed values, stated as such because the original experiment
 configuration was never released: the evaluation time reuses the platform's
-shipped maze default (45 s at a 0.099 s timestep, 454 steps per scenario);
+shipped maze default (45 s at a 0.099 s timestep, 454 steps per scenario; the
+engine's own loop takes a 455th, see ``max_steps``);
 the goal radius is 15 units, from the ``SingleGoalPoint`` fitness function
 the environment file names; the food radius is 20 units, the platform's
 point-of-interest radius.
 """
 
 import warnings
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import gymnasium as gym
 import numpy as np
@@ -85,10 +99,16 @@ from gymnasium.utils.ezpickle import EzPickle
 from .components.point_of_interest import PointOfInterest
 from .components.wall import Wall
 from .environment import Environment
+from .presets import resolve_options
 
-# Where each episode's food comes from: the world file's four positions, or
-# a fresh uniform draw inside the room (the paper's stated rule).
-FOOD_PLACEMENTS = ("fixed", "random")
+# Where each episode's food comes from: the world file's four positions; a
+# fresh uniform draw inside the room every episode (the paper's stated rule);
+# or the C# engine's rule (its DUALTASK_FOOD=run), under which the first item
+# is the world file's first and the other three are drawn once, at whole
+# units, and then kept for as long as the environment lives -- so every
+# controller of an evolutionary run faces the same circuit, while the circuit
+# still differs from run to run.
+FOOD_PLACEMENTS = ("fixed", "random", "run")
 
 # Keep randomly drawn food clear of the room walls, so the robot (radius 10.5)
 # can centre itself on a food (radius 20) without touching one. Proportional
@@ -124,8 +144,9 @@ class DualTaskEnvV0(gym.Env, EzPickle):
     ## Action Space
 
     `Box(0, 1, (3,), float32)`: `[left_motor, forward_thrust, right_motor]`,
-    identical to `HardMaze-v0`. The robot moves ``20 * forward`` units per
-    step and turns by ``(left - right) * 18`` degrees.
+    identical to `HardMaze-v0`. The robot moves ``1.98 * forward`` units per
+    step (20 units per second) and turns by ``(left - right) * 24.3`` degrees,
+    or by the paper's ``(left - right) * 18`` under ``turn_rate="paper"``.
 
     ## Observation Space
 
@@ -155,43 +176,83 @@ class DualTaskEnvV0(gym.Env, EzPickle):
       episode via `reset(options={"scenario": ...})`.
     - `env_file`: World file; defaults to Risi's `dualtask_env.xml`.
     - `max_steps`: Steps per scenario before truncation.
-    - `food_placement`: `"fixed"` (the file's four positions, reproducible)
-      or `"random"` (uniform inside the room each episode, the paper's rule).
-    - `radar_model`: `"corrected"` (a clean food compass) or `"reference"`
-      (the original's scrambled pie-slice sensor).
+    - `food_placement`: `"fixed"` (the file's four positions, reproducible),
+      `"random"` (uniform inside the room each episode, the paper's rule) or
+      `"run"` (the C# engine's rule: the file's first position, then three
+      drawn once and kept across episodes).
+    - `food_positions`: Four `(x, y)` positions to use in place of the file's
+      (`"fixed"`) or of the draw (`"run"`).
+    - `radar_model`: `"corrected"` (a clean food compass), `"reference"`
+      (the original's scrambled pie-slice sensor) or `"reference_radians"`
+      (the original routine with its unit error removed).
+    - `turn_rate`: `"reference"` (24.3 degrees per step at most) or `"paper"`
+      (18 degrees).
+    - `arithmetic`: `"corrected"` or `"reference"` (the C# engine's start
+      heading and single-precision arithmetic).
+    - `preset`: `"engine_paper"` reproduces the C# engine step for step; it
+      supplies whichever of the options above are left unset.
     """
 
     metadata = {"render_modes": [], "render_fps": 30}
 
     def __init__(
         self,
-        env_file: str = "dualtask_env.xml",
+        env_file: Optional[str] = None,
         scenario: str = "navigation",
-        max_steps: int = DEFAULT_EVALUATION_STEPS,
+        max_steps: Optional[int] = None,
         render_mode: Optional[str] = None,
-        food_placement: str = "fixed",
-        radar_model: str = "corrected",
+        food_placement: Optional[str] = None,
+        radar_model: Optional[str] = None,
+        turn_rate: Optional[str] = None,
+        arithmetic: Optional[str] = None,
+        food_positions: Optional[Sequence[Tuple[float, float]]] = None,
+        preset: Optional[str] = None,
     ):
         """Initialize the dual task environment.
 
+        Every option below that defaults to None takes the value named as
+        its default unless ``preset`` supplies another.
+
         Args:
-            env_file: Path to the XML environment file.
+            env_file: Path to the XML environment file. Default
+                ``dualtask_env.xml``.
             scenario: Which scenario this episode runs, ``"navigation"`` or
                 ``"food_gathering"``; also selectable per episode through
                 ``reset(options={"scenario": ...})``.
-            max_steps: Steps per scenario before truncation.
+            max_steps: Steps per scenario before truncation. Default 454; the
+                C# engine takes 455, because its loop runs while the elapsed
+                time is below 45 s and so takes the step that crosses it.
             render_mode: Rendering mode; not implemented for this env.
-            food_placement: ``"fixed"`` replays the world file's four food
-                positions; ``"random"`` draws them uniformly inside the room
-                each episode, which is what the paper describes.
-            radar_model: ``"corrected"`` (a clean food compass) or
+            food_placement: ``"fixed"`` (the default) replays the world
+                file's four food positions; ``"random"`` draws them uniformly
+                inside the room each episode, which is what the paper
+                describes; ``"run"`` is the C# engine's rule: the world
+                file's first position, then three drawn at whole units the
+                first time food is needed and kept from then on. Seed that
+                first ``reset`` to choose the draw.
+            radar_model: ``"corrected"`` (the default, a clean food compass),
                 ``"reference"`` (the original's degrees-as-radians sensor,
-                which the published champions were evolved against).
+                which the published champions were evolved against) or
+                ``"reference_radians"`` (the original routine with the unit
+                error removed).
+            turn_rate: ``"reference"`` (the default, 24.3 degrees per step
+                at most) or ``"paper"`` (18 degrees per step).
+            arithmetic: ``"corrected"`` (the default) or ``"reference"``,
+                the C# engine's start heading and single-precision
+                arithmetic, including its single-precision distance
+                normalisers.
+            food_positions: Four ``(x, y)`` food positions inside the room,
+                used in place of the world file's four under ``"fixed"`` and
+                in place of the draw under ``"run"``. This is how a C# run's
+                food circuit is reproduced. Not allowed with ``"random"``.
+            preset: A named option set from :mod:`.presets`.
 
         Raises:
-            ValueError: If ``scenario`` or ``food_placement`` is unknown, or
-                the world file lacks the room rectangle or distance
-                normaliser a dual-task world needs.
+            ValueError: If ``scenario``, ``food_placement``, ``preset`` or a
+                model name is unknown, ``food_positions`` is not four points
+                inside the room or is combined with ``"random"``, or the
+                world file lacks the room rectangle or distance normaliser a
+                dual-task world needs.
             NotImplementedError: If a render mode is requested.
         """
         EzPickle.__init__(
@@ -202,7 +263,35 @@ class DualTaskEnvV0(gym.Env, EzPickle):
             render_mode,
             food_placement,
             radar_model,
+            turn_rate,
+            arithmetic,
+            food_positions,
+            preset,
         )
+        options = resolve_options(
+            preset,
+            "DualTask",
+            {
+                "env_file": "dualtask_env.xml",
+                "max_steps": DEFAULT_EVALUATION_STEPS,
+                "food_placement": "fixed",
+                "radar_model": "corrected",
+                "turn_rate": "reference",
+                "arithmetic": "corrected",
+            },
+            env_file=env_file,
+            max_steps=max_steps,
+            food_placement=food_placement,
+            radar_model=radar_model,
+            turn_rate=turn_rate,
+            arithmetic=arithmetic,
+        )
+        env_file = options["env_file"]
+        max_steps = options["max_steps"]
+        food_placement = options["food_placement"]
+        radar_model = options["radar_model"]
+        turn_rate = options["turn_rate"]
+        arithmetic = options["arithmetic"]
         if scenario not in SCENARIOS:
             raise ValueError(f"scenario must be one of {SCENARIOS}, got {scenario!r}")
         if food_placement not in FOOD_PLACEMENTS:
@@ -218,8 +307,20 @@ class DualTaskEnvV0(gym.Env, EzPickle):
         self.render_mode = render_mode
         self.food_placement = food_placement
         self.radar_model = radar_model
+        self.turn_rate = turn_rate
+        self.arithmetic = arithmetic
+        self.preset = preset
+        if food_positions is not None and food_placement == "random":
+            raise ValueError(
+                'food_positions cannot be combined with food_placement="random"'
+            )
 
-        self.env = Environment(self.env_file, radar_model=radar_model)
+        self.env = Environment(
+            self.env_file,
+            radar_model=radar_model,
+            turn_rate=turn_rate,
+            arithmetic=arithmetic,
+        )
         if self.env.aoi_rectangle is None:
             raise ValueError(f"{env_file} has no AOIRectangle; not a dual-task world")
         if self.env.max_distance <= 0.0:
@@ -256,6 +357,21 @@ class DualTaskEnvV0(gym.Env, EzPickle):
         x, y, w, h = self.food_room
         self.room_center: Tuple[float, float] = (x + w / 2.0, y + h / 2.0)
 
+        if food_positions is not None:
+            given = [PointOfInterest(float(px), float(py)) for px, py in food_positions]
+            if len(given) != 4 or not all(
+                x <= food.x <= x + w and y <= food.y <= y + h for food in given
+            ):
+                raise ValueError(
+                    "food_positions must be four (x, y) points inside the room "
+                    f"{self.food_room}, got {food_positions!r}"
+                )
+            self.foods = given
+        # The circuit of a "run": drawn on first use, then kept.
+        self._run_foods: Optional[List[PointOfInterest]] = (
+            list(self.foods) if food_positions is not None else None
+        )
+
         # Each scenario normalises distance by its own rectangle's diagonal,
         # because that is what Environment.loadEnvironment does per environment
         # file: navigation by the world's AOIRectangle, food gathering by the
@@ -267,6 +383,12 @@ class DualTaskEnvV0(gym.Env, EzPickle):
             "navigation": float(np.hypot(aw, ah)),
             "food_gathering": float(np.hypot(w, h)),
         }
+        if arithmetic == "reference":
+            # Environment.maxDistance is a float field.
+            self._max_distance = {
+                name: float(np.float32(diagonal))
+                for name, diagonal in self._max_distance.items()
+            }
 
         self.action_space = spaces.Box(low=0, high=1, shape=(3,), dtype=np.float32)
         num_sensors = len(self.env.robot.rangefinders) + len(self.env.robot.radars)
@@ -301,8 +423,9 @@ class DualTaskEnvV0(gym.Env, EzPickle):
     def _draw_foods(self) -> List[PointOfInterest]:
         """This episode's four food positions.
 
-        ``fixed`` replays the world file's sequence; ``random`` draws each
-        position uniformly inside the room, inset by
+        ``fixed`` replays the world file's sequence (or ``food_positions``);
+        ``run`` replays one circuit drawn the first time it is needed;
+        ``random`` draws each position uniformly inside the room, inset by
         :data:`FOOD_WALL_MARGIN`. Drawing all four up front is equivalent to
         the paper's "placed at another random location once consumed":
         the agent only ever perceives the current one, and the draws are
@@ -316,6 +439,22 @@ class DualTaskEnvV0(gym.Env, EzPickle):
 
         x, y, w, h = self.food_room
         margin = food_wall_margin(w, h)
+        if self.food_placement == "run":
+            # DualTaskFitness.drawSequence: the file's first item, then three
+            # uniform draws rounded to whole units, made once.
+            if self._run_foods is None:
+                self._run_foods = [self.foods[0]] + [
+                    PointOfInterest(
+                        float(
+                            round(self.np_random.uniform(x + margin, x + w - margin))
+                        ),
+                        float(
+                            round(self.np_random.uniform(y + margin, y + h - margin))
+                        ),
+                    )
+                    for _ in range(len(self.foods) - 1)
+                ]
+            return list(self._run_foods)
         return [
             PointOfInterest(
                 float(self.np_random.uniform(x + margin, x + w - margin)),
@@ -487,6 +626,7 @@ class DualTaskEnvV0(gym.Env, EzPickle):
             "scenario": self.scenario,
             "fitness": self._scenario_fitness(),
             "foods_eaten": self._foods_eaten,
+            "food_positions": [(food.x, food.y) for food in self._episode_foods],
             "reached_goal": self._reached_goal,
             "robot_position": self.env.robot.location,
             "steps": self._steps,
