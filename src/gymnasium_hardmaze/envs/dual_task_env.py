@@ -24,29 +24,47 @@ environment exposes one scenario per episode -- select it with
 ``reset(options={"scenario": ...})`` or the constructor -- and reports the
 scenario's fitness components in ``info`` so callers can combine them.
 
-The world geometry comes verbatim from Risi's own environment file
-(``ENV_dual_task.xml``, provided by Sebastian Risi): nine corridor walls, the
-start and goal points, the food positions, and the food room. Two details are
-worth knowing:
+Where the geometry comes from
+-----------------------------
 
-* The file's ``maxDistance`` (593.246...) is exactly the diagonal of its
-  ``AOIRectangle`` -- the food room -- and is the paper's "[scaled] into the
-  range [0, 1]" normaliser for both scenarios.
-* The file's ``POIPosition`` list holds the four food positions (inside the
-  room) plus a copy of the navigation goal. Those four are the default
-  (``food_placement="fixed"``), which keeps evaluations reproducible; the
-  paper, however, states that food "is placed at another random location
-  once consumed by the agent", which ``food_placement="random"`` implements
-  by drawing each episode's food positions uniformly inside the room.
+``ENV_dual_task.xml`` was provided by Sebastian Risi, but it is **scenario 1
+only**. Its own ``<name>`` field records it as
+``...\\SeperateTasks_COMBINED\\commandline\\bin\\Debug\\LEFT_RIGHT.xml`` and its
+``<fitness_function>`` is ``SingleGoalPoint`` -- pure navigation. It carries
+the nine corridor walls and **no room walls at all**. The food scenario's world
+was never released.
 
-  The distinction is not cosmetic. The file's four positions form a
-  906-unit circuit from the room centre; at the robot's 1.98 units/step
-  that is 417 steps of perfect driving out of a 454-step budget, so
-  collecting all four is a knife-edge race that near-optimal controllers
-  lose by a handful of steps. Uniform random circuits average 812 units
-  (the file's sits at the 68th percentile of difficulty), so under the
-  paper's own rule the task is regularly winnable -- which is the
-  difference between reproducing its reported solve rate and missing it.
+So the corridor, start and goal points are his; the room is not. Earlier
+versions of this module took the file's ``AOIRectangle`` (479 x 350) to be the
+room and synthesised four walls around it. That was an inference, not a reading
+of the source: in Risi's engine ``AOIRectangle`` is a general area-of-interest
+rectangle -- draggable in the visualiser, read by ``SpreadFitness`` and
+``WallCoverageFitness``, and above all the thing ``Environment.loadEnvironment``
+derives ``maxDistance`` from, recomputing it as the rectangle's diagonal on
+every load and discarding whatever the file stored. It is a distance
+normaliser, not a room.
+
+The room is recoverable from the papers' figures instead. Figure 6b (ALife) and
+Figure 5.4b (thesis) both draw it, and the robot in the same panel is a known
+21 units across (``defaultRobotSize`` 10.5). The two panels are *not* drawn at a
+common scale, so each must be calibrated by its own agent icon: the ALife figure
+gives 184 units square, the thesis 186 x 192. The same method recovers this
+file's corridor to within 5%, which is what licenses it. A world file states the
+room explicitly as ``<FoodRoom>``; ``dualtask_env_figure_room.xml`` is
+``ENV_dual_task.xml`` plus that element at 190 x 190.
+
+Two consequences worth knowing:
+
+* **Each scenario normalises by its own rectangle**, mirroring
+  ``loadEnvironment`` running once per environment file: navigation by the
+  world's ``AOIRectangle`` diagonal (593.246), food gathering by the room's
+  (268.701). Sharing one normaliser -- which a single world file invites --
+  collapses the navigation gradient to zero beyond the room's diagonal.
+* The file's ``POIPosition`` list holds four in-room positions plus a copy of
+  the navigation goal. Those four are ``food_placement="fixed"``, which keeps
+  evaluations reproducible; the paper states food "is placed at another random
+  location once consumed by the agent", which ``food_placement="random"``
+  implements by drawing uniformly inside the room.
 
 Reconstructed values, stated as such because the original experiment
 configuration was never released: the evaluation time reuses the platform's
@@ -56,6 +74,7 @@ the environment file names; the food radius is 20 units, the platform's
 point-of-interest radius.
 """
 
+import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
 import gymnasium as gym
@@ -71,10 +90,18 @@ from .environment import Environment
 # a fresh uniform draw inside the room (the paper's stated rule).
 FOOD_PLACEMENTS = ("fixed", "random")
 
-# Keep randomly drawn food clear of the room walls. Risi's own four sit at
-# least 59 units in; this bound also guarantees the robot (radius 10.5) can
-# centre itself on a food (radius 20) without touching a wall.
+# Keep randomly drawn food clear of the room walls, so the robot (radius 10.5)
+# can centre itself on a food (radius 20) without touching one. Proportional
+# rather than absolute, because an absolute 50 swallows a small room: at a
+# 479 x 350 room this evaluates to 0.15 * 350 = 52.5, capped back to 50, which
+# leaves every previously banked run unchanged.
 FOOD_WALL_MARGIN = 50.0
+FOOD_WALL_MARGIN_FRACTION = 0.15
+
+
+def food_wall_margin(width: float, height: float) -> float:
+    """Inset for randomly drawn food, for a room of this size."""
+    return min(FOOD_WALL_MARGIN, FOOD_WALL_MARGIN_FRACTION * min(width, height))
 
 # Radius within which the navigation goal counts as reached. From the
 # SingleGoalPoint fitness function named by ENV_dual_task.xml.
@@ -198,16 +225,48 @@ class DualTaskEnvV0(gym.Env, EzPickle):
         if self.env.max_distance <= 0.0:
             raise ValueError(f"{env_file} has no maxDistance; not a dual-task world")
 
+        # The food room. A world file states it as <FoodRoom>; older files do
+        # not, and for those we fall back to the AOIRectangle, which is how
+        # every result before 2026-08-27 was produced. That fallback is not a
+        # reading of the source -- see the module docstring -- so it warns.
+        self.food_room: Tuple[float, float, float, float]
+        if self.env.food_room is not None:
+            self.food_room = self.env.food_room
+        else:
+            self.food_room = self.env.aoi_rectangle
+            warnings.warn(
+                f"{env_file} states no <FoodRoom>; falling back to its "
+                f"AOIRectangle {self.env.aoi_rectangle} as the food room. In "
+                "Risi's engine the AOI is a distance normaliser, not a room, "
+                "so this is a guess and it is 4.6x too large against the room "
+                "his figures draw. Use dualtask_env_figure_room.xml for the "
+                "measured room.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
         self.corridor_walls: List[Wall] = list(self.env.walls)
-        self.room_walls: List[Wall] = self._room_boundary(self.env.aoi_rectangle)
+        self.room_walls: List[Wall] = self._room_boundary(self.food_room)
         self.foods: List[PointOfInterest] = self._food_sequence()
         if len(self.foods) != 4:
             raise ValueError(
                 f"expected 4 food positions inside the room, found {len(self.foods)}"
             )
 
-        x, y, w, h = self.env.aoi_rectangle
+        x, y, w, h = self.food_room
         self.room_center: Tuple[float, float] = (x + w / 2.0, y + h / 2.0)
+
+        # Each scenario normalises distance by its own rectangle's diagonal,
+        # because that is what Environment.loadEnvironment does per environment
+        # file: navigation by the world's AOIRectangle, food gathering by the
+        # room. Sharing one normaliser across both -- which is what a single
+        # world file invites -- makes the navigation gradient collapse to zero
+        # beyond the room's diagonal.
+        ax, ay, aw, ah = self.env.aoi_rectangle
+        self._max_distance = {
+            "navigation": float(np.hypot(aw, ah)),
+            "food_gathering": float(np.hypot(w, h)),
+        }
 
         self.action_space = spaces.Box(low=0, high=1, shape=(3,), dtype=np.float32)
         num_sensors = len(self.env.robot.rangefinders) + len(self.env.robot.radars)
@@ -255,9 +314,8 @@ class DualTaskEnvV0(gym.Env, EzPickle):
         if self.food_placement == "fixed":
             return list(self.foods)
 
-        assert self.env.aoi_rectangle is not None
-        x, y, w, h = self.env.aoi_rectangle
-        margin = FOOD_WALL_MARGIN
+        x, y, w, h = self.food_room
+        margin = food_wall_margin(w, h)
         return [
             PointOfInterest(
                 float(self.np_random.uniform(x + margin, x + w - margin)),
@@ -272,8 +330,7 @@ class DualTaskEnvV0(gym.Env, EzPickle):
         The file's POI list also carries a copy of the navigation goal;
         membership in the room rectangle is what separates food from goal.
         """
-        assert self.env.aoi_rectangle is not None
-        x, y, w, h = self.env.aoi_rectangle
+        x, y, w, h = self.food_room
         return [
             poi for poi in self.env.pois if x <= poi.x <= x + w and y <= poi.y <= y + h
         ]
@@ -297,7 +354,7 @@ class DualTaskEnvV0(gym.Env, EzPickle):
 
     def _scenario_fitness(self) -> float:
         """The paper's fitness for the current scenario, at this instant."""
-        max_distance = self.env.max_distance
+        max_distance = self._max_distance[self.scenario]
         rx, ry = self.env.robot.location
         if self.scenario == "navigation":
             if self._reached_goal:

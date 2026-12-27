@@ -15,6 +15,7 @@ from gymnasium_hardmaze.envs.dual_task_env import (
     FOOD_WALL_MARGIN,
     GOAL_RADIUS,
     DualTaskEnvV0,
+    food_wall_margin,
 )
 
 
@@ -359,3 +360,81 @@ class TestRadarModel:
     def test_rejects_unknown_radar_model(self):
         with pytest.raises(ValueError, match="radar_model"):
             Robot((0.0, 0.0), radar_model="ultrasound")
+
+
+# ---------------------------------------------------------------------------
+# The food room
+# ---------------------------------------------------------------------------
+
+FIGURE_ROOM = "dualtask_env_figure_room.xml"
+
+
+class TestFoodRoom:
+    """The room is stated by the world file, not inferred from the AOI.
+
+    ``ENV_dual_task.xml`` is scenario 1 only (its ``fitness_function`` is
+    ``SingleGoalPoint`` and it carries no room walls), so its ``AOIRectangle``
+    is a distance normaliser rather than a room. The measured room comes from
+    the papers' figures and is stated explicitly as ``<FoodRoom>``.
+    """
+
+    def test_figure_room_is_square_and_stated_explicitly(self):
+        env = DualTaskEnvV0(env_file=FIGURE_ROOM, scenario="food_gathering")
+        assert env.env.food_room == (250.0, 496.0, 190.0, 190.0)
+        assert env.food_room == env.env.food_room
+        # the AOI is left exactly as Risi wrote it
+        assert env.env.aoi_rectangle == (106.0, 416.0, 479.0, 350.0)
+        env.close()
+
+    def test_room_walls_and_centre_follow_the_food_room(self):
+        env = DualTaskEnvV0(env_file=FIGURE_ROOM, scenario="food_gathering")
+        assert len(env.room_walls) == 4
+        xs = [c for w in env.room_walls for c in (w.ax, w.bx)]
+        ys = [c for w in env.room_walls for c in (w.ay, w.by)]
+        assert (min(xs), max(xs)) == (250.0, 440.0)
+        assert (min(ys), max(ys)) == (496.0, 686.0)
+        assert env.room_center == (345.0, 591.0)
+        # the paper: the agent "begins at the center"
+        env.reset(seed=0)
+        assert env.env.robot.location == pytest.approx(env.room_center)
+        env.close()
+
+    def test_each_scenario_normalises_by_its_own_rectangle(self):
+        """Navigation by the world's AOI diagonal, food by the room's.
+
+        Sharing one normaliser collapses the navigation gradient to zero
+        beyond the room diagonal, which is far shorter than the corridor.
+        """
+        nav = DualTaskEnvV0(env_file=FIGURE_ROOM, scenario="navigation")
+        food = DualTaskEnvV0(env_file=FIGURE_ROOM, scenario="food_gathering")
+        assert nav._max_distance["navigation"] == pytest.approx(math.hypot(479, 350))
+        assert food._max_distance["food_gathering"] == pytest.approx(math.hypot(190, 190))
+        # start-of-episode navigation fitness matches Risi's engine
+        nav.reset(seed=0)
+        assert nav._scenario_fitness() == pytest.approx(0.576, abs=1e-3)
+        nav.close()
+        food.close()
+
+    def test_absent_food_room_falls_back_to_the_aoi_and_warns(self):
+        with pytest.warns(RuntimeWarning, match="states no <FoodRoom>"):
+            env = DualTaskEnvV0(env_file="dualtask_env.xml", scenario="food_gathering")
+        assert env.food_room == env.env.aoi_rectangle
+        env.close()
+
+    def test_wall_margin_scales_with_the_room(self):
+        """An absolute 50 would confine food to the middle of a small room."""
+        assert food_wall_margin(479, 350) == pytest.approx(50.0)  # unchanged
+        assert food_wall_margin(190, 190) == pytest.approx(28.5)
+
+    def test_random_food_spans_the_measured_room(self):
+        env = DualTaskEnvV0(
+            env_file=FIGURE_ROOM, scenario="food_gathering", food_placement="random"
+        )
+        x, y, w, h = env.food_room
+        margin = food_wall_margin(w, h)
+        for seed in range(20):
+            env.reset(seed=seed)
+            for food in env._episode_foods:
+                assert x + margin <= food.x <= x + w - margin
+                assert y + margin <= food.y <= y + h - margin
+        env.close()

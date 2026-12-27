@@ -76,27 +76,52 @@ class Environment:
         self.seed: int = int(seed_tag.get_text()) if seed_tag else 0
 
         # Distance normaliser used by fitness functions of the form
-        # 1 - d / max_distance. Risi's environment files store it explicitly;
-        # for the dual task it equals the food room's diagonal.
+        # 1 - d / max_distance. Risi's files store it, but his engine ignores
+        # what they store: Environment.loadEnvironment recomputes it as the
+        # AOIRectangle's diagonal on every load. So it is a property of the
+        # rectangle, not an independent number -- which is why every scenario
+        # normalises by its *own* rectangle. See DualTaskEnv.
         max_distance_tag = cast(Optional[Tag], soup.find("maxDistance"))
         self.max_distance: float = (
             float(max_distance_tag.get_text()) if max_distance_tag else 0.0
         )
 
-        # Area-of-interest rectangle as (x, y, width, height). The dual task's
-        # food-gathering room is this rectangle; environments without one
-        # (e.g. the hard maze) record None.
+        # Area-of-interest rectangle as (x, y, width, height).
+        #
+        # This is NOT a room. In Risi's engine AOIRectangle is a general
+        # "area of interest": draggable in the visualiser, read by
+        # SpreadFitness and WallCoverageFitness, and used to derive
+        # max_distance above. Environments without one (e.g. the hard maze)
+        # record None.
         self.aoi_rectangle: tuple[float, float, float, float] | None = None
         aoi_tag = cast(Optional[Tag], soup.find("AOIRectangle"))
         if aoi_tag is not None:
-            try:
-                x = float(cast(Tag, aoi_tag.find("X", recursive=False)).get_text())
-                y = float(cast(Tag, aoi_tag.find("Y", recursive=False)).get_text())
-                w = float(cast(Tag, aoi_tag.find("Width", recursive=False)).get_text())
-                h = float(cast(Tag, aoi_tag.find("Height", recursive=False)).get_text())
-                self.aoi_rectangle = (x, y, w, h)
-            except (AttributeError, ValueError) as err:
-                print(f"Error parsing AOIRectangle: {err}")
+            self.aoi_rectangle = self._rectangle(aoi_tag, "AOIRectangle")
+
+        # The dual task's food-gathering room, when the world file states one.
+        # Kept separate from the AOI on purpose: the two coincided only
+        # because early reconstructions read the AOI as the room.
+        self.food_room: tuple[float, float, float, float] | None = None
+        room_tag = cast(Optional[Tag], soup.find("FoodRoom"))
+        if room_tag is not None:
+            self.food_room = self._rectangle(room_tag, "FoodRoom")
+
+    @staticmethod
+    def _rectangle(tag: Tag, label: str) -> tuple[float, float, float, float] | None:
+        """Parse an X/Y/Width/Height rectangle element.
+
+        ``recursive=False`` matters: .NET serialises ``Rectangle`` with both a
+        flat copy and a nested ``Location``/``Size`` copy, and editing only the
+        nested one silently leaves the flat values in force.
+        """
+        try:
+            return tuple(  # type: ignore[return-value]
+                float(cast(Tag, tag.find(field, recursive=False)).get_text())
+                for field in ("X", "Y", "Width", "Height")
+            )
+        except (AttributeError, ValueError) as err:
+            print(f"Error parsing {label}: {err}")
+            return None
 
     def init_robot(self, soup: bs4.BeautifulSoup) -> None:
         """Initialize the robot from the XML soup.
